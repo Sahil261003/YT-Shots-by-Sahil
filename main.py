@@ -54,7 +54,7 @@ def generate_script(trend_title, trend_desc):
     - "narration": plain spoken text only (no stage directions, emojis, or brackets, ~95 words)
     """
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config={"response_mime_type": "application/json"}
     )
