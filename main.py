@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import random
 import asyncio
 import subprocess
@@ -24,6 +25,7 @@ def save_history(history):
         json.dump(history[-200:], f)
 
 def get_trending_topic(history):
+    print("[1/5] Fetching trending topics...")
     url = "https://www.googleapis.com/youtube/v3/videos"
     params = {
         "part": "snippet",
@@ -32,7 +34,7 @@ def get_trending_topic(history):
         "maxResults": 25,
         "key": os.environ["YT_API_KEY"]
     }
-    res = requests.get(url, params=params, timeout=20).json()
+    res = requests.get(url, params=params, timeout=(10, 20)).json()
     for item in res.get("items", []):
         vid_id = item["id"]
         if vid_id not in history:
@@ -41,30 +43,44 @@ def get_trending_topic(history):
     raise RuntimeError("No fresh trending topics found.")
 
 def generate_script(trend_title, trend_desc):
+    print("[2/5] Generating script with Gemini...")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     prompt = f"""
     A video is currently trending on YouTube in India:
     Title: {trend_title}
     Context: {trend_desc}
 
-    Write an original, high-retention 45-second YouTube Shorts narration script reacting to or explaining why this topic is trending.
-    Return ONLY valid JSON with keys:
+    Write an original, high-retention 40-second YouTube Shorts narration script reacting to or explaining why this topic is trending.
+    STRICT RULES:
+    - "narration" MUST be under 85 words (around 450 characters max) so it finishes in under 45 seconds.
+    Return ONLY a single JSON object with keys:
     - "title": catchy Short title under 60 chars with 2 hashtags
     - "search_query": 2-word topic keyword (e.g. "city night", "cricket stadium", "technology screen", "space earth")
-    - "narration": plain spoken text only (no stage directions, emojis, or brackets, ~95 words)
+    - "narration": plain spoken text only (no stage directions, emojis, or brackets, max 85 words)
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
         contents=prompt,
         config={"response_mime_type": "application/json"}
     )
-    return json.loads(response.text)
+    data = json.loads(response.text)
+    if isinstance(data, list):
+        data = data[0]
+    # Hard safety cap: trim narration to ~85 words / 550 chars max
+    words = str(data.get("narration", "")).split()[:85]
+    data["narration"] = " ".join(words)[:550]
+    data["title"] = str(data.get("title", trend_title))[:95]
+    data["search_query"] = str(data.get("search_query", "abstract animation"))[:40]
+    print(f"Script ready ({len(words)} words): {data['title']}")
+    return data
 
 async def make_voiceover(text):
+    print("[3/5] Generating voiceover...")
     communicate = edge_tts.Communicate(text, voice="en-IN-PrabhatNeural", rate="+10%")
     await communicate.save("voice.mp3")
 
 def download_bg_video(query):
+    print("[4/5] Downloading background clip...")
     headers = {"User-Agent": "YTShortsAutoBot/1.0 (https://github.com)"}
     for term in [query, "abstract animation", "earth space", "city timelapse"]:
         params = {
@@ -77,33 +93,50 @@ def download_bg_video(query):
             "prop": "videoinfo",
             "viprop": "url|size"
         }
-        res = requests.get("https://commons.wikimedia.org/w/api.php", params=params, headers=headers, timeout=20).json()
+        try:
+            res = requests.get("https://commons.wikimedia.org/w/api.php", params=params, headers=headers, timeout=(10, 15)).json()
+        except Exception:
+            continue
         pages = list(res.get("query", {}).get("pages", {}).values())
         random.shuffle(pages)
         for p in pages:
             vinfo = p.get("videoinfo", [{}])[0]
             vurl = vinfo.get("url", "")
             size = vinfo.get("size", 0)
-            if vurl and 500_000 < size < 40_000_000:
-                vid_data = requests.get(vurl, headers=headers, timeout=40).content
-                with open("bg.mp4", "wb") as f:
-                    f.write(vid_data)
-                return
-    raise RuntimeError("Could not download background video.")
+            if vurl and 400_000 < size < 15_000_000:
+                try:
+                    start = time.time()
+                    with requests.get(vurl, headers=headers, stream=True, timeout=(10, 15)) as r:
+                        r.raise_for_status()
+                        with open("bg.mp4", "wb") as f:
+                            for chunk in r.iter_content(chunk_size=65536):
+                                if time.time() - start > 30:
+                                    raise TimeoutError("Download took longer than 30s")
+                                if chunk:
+                                    f.write(chunk)
+                    print(f"Downloaded clip ({size // 1024} KB)")
+                    return
+                except Exception as e:
+                    print("Skipping slow clip:", e)
+                    continue
+    raise RuntimeError("Could not download a fast background video.")
 
 def render_short():
+    print("[5/5] Rendering vertical Short with FFmpeg (max 58s)...")
     cmd = [
         "ffmpeg", "-y",
         "-stream_loop", "-1", "-i", "bg.mp4",
         "-i", "voice.mp3",
         "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.05",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
         "-c:a", "aac", "-b:a", "128k",
+        "-t", "58",
         "-shortest", "final_short.mp4"
     ]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=120)
 
 def upload_to_youtube(title):
+    print("Uploading Short to YouTube...")
     creds = Credentials(
         token=None,
         refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -140,4 +173,4 @@ if __name__ == "__main__":
     upload_to_youtube(data["title"])
     history.append(vid_id)
     save_history(history)
-  
+    
