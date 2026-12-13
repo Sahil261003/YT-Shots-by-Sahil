@@ -11,15 +11,15 @@ from googleapiclient.http import MediaFileUpload
 
 HISTORY_FILE = "history.json"
 
-AUDIO_QUERIES = [
-    "piano instrumental",
-    "ambient music",
-    "acoustic guitar instrumental",
-    "chill electronic",
-    "lofi beat",
-    "synthwave ambient",
-    "soft piano melody",
-    "rain ambience music"
+GENRE_TAGS = [
+    "pop",
+    "rnb",
+    "indie",
+    "chillout",
+    "electronic",
+    "acoustic",
+    "soul",
+    "lofi"
 ]
 
 VISUAL_QUERIES = [
@@ -43,59 +43,57 @@ def save_history(history):
     with open(HISTORY_FILE, "w") as f:
         json.dump(history[-300:], f)
 
-def download_royalty_free_audio(history):
-    print("[1/4] Fetching copyright-free track for Slowed + Reverb...")
-    headers = {"User-Agent": "YTShortsLoFiBot/1.0 (https://github.com)"}
-    queries = AUDIO_QUERIES.copy()
-    random.shuffle(queries)
+def download_vocal_song(history):
+    print("[1/4] Fetching real vocal song from Jamendo API...")
+    client_id = os.environ["JAMENDO_CLIENT_ID"].strip()
+    tags = GENRE_TAGS.copy()
+    random.shuffle(tags)
 
-    for term in queries:
+    for tag in tags:
+        url = "https://api.jamendo.com/v3.0/tracks/"
         params = {
-            "action": "query",
+            "client_id": client_id,
             "format": "json",
-            "generator": "search",
-            "gsrsearch": f"filetype:audio {term}",
-            "gsrnamespace": 6,
-            "gsrlimit": 15,
-            "prop": "videoinfo",
-            "viprop": "url|size"
+            "limit": 25,
+            "vocalinstrumental": "vocal",  # Strictly vocal songs (never solo piano/instrumental)
+            "tags": tag,
+            "order": "popularity_total",
+            "audioformat": "mp32"
         }
         try:
-            res = requests.get("https://commons.wikimedia.org/w/api.php", params=params, headers=headers, timeout=(10, 15)).json()
-        except Exception:
+            res = requests.get(url, params=params, timeout=(10, 20)).json()
+        except Exception as e:
+            print("Jamendo request error:", e)
             continue
 
-        pages = list(res.get("query", {}).get("pages", {}).values())
-        random.shuffle(pages)
-        for p in pages:
-            page_id = str(p.get("pageid", ""))
-            title = p.get("title", "")
-            vinfo = p.get("videoinfo", [{}])[0]
-            aurl = vinfo.get("url", "")
-            size = vinfo.get("size", 0)
+        tracks = res.get("results", [])
+        random.shuffle(tracks)
+        for t in tracks:
+            track_id = f"jamendo_{t.get('id')}"
+            audio_url = t.get("audio", "")
+            duration = int(t.get("duration", 0))
+            title = t.get("name", "Late Night Vibes")
+            artist = t.get("artist_name", "")
 
-            if (
-                page_id not in history
-                and aurl
-                and 250_000 < size < 12_000_000
-                and not aurl.lower().endswith((".mid", ".midi"))
-            ):
+            if track_id not in history and audio_url and duration >= 60:
                 try:
                     start = time.time()
-                    with requests.get(aurl, headers=headers, stream=True, timeout=(10, 20)) as r:
+                    with requests.get(audio_url, stream=True, timeout=(10, 25)) as r:
                         r.raise_for_status()
-                        with open("raw_audio.audio", "wb") as f:
+                        with open("raw_song.mp3", "wb") as f:
                             for chunk in r.iter_content(chunk_size=65536):
-                                if time.time() - start > 25:
-                                    raise TimeoutError("Audio download timeout")
+                                if time.time() - start > 30:
+                                    raise TimeoutError("Song download timeout")
                                 if chunk:
                                     f.write(chunk)
-                    print(f"Downloaded track: {title} ({size // 1024} KB)")
-                    return page_id, title
+                    song_label = f"{title} - {artist}" if artist else title
+                    print(f"Downloaded vocal song: {song_label} ({duration}s)")
+                    return track_id, song_label
                 except Exception as e:
-                    print("Skipping slow audio:", e)
+                    print("Skipping slow track:", e)
                     continue
-    raise RuntimeError("Could not download a fresh royalty-free track.")
+
+    raise RuntimeError("No fresh vocal tracks returned from Jamendo.")
 
 def download_aesthetic_visual():
     print("[2/4] Downloading aesthetic vertical loop...")
@@ -143,20 +141,20 @@ def download_aesthetic_visual():
                     continue
     raise RuntimeError("Could not download aesthetic visual clip.")
 
-def generate_lofi_metadata(track_name, visual_mood):
+def generate_lofi_metadata(song_name, visual_mood):
     print("[3/4] Generating aesthetic Lo-Fi title & tags with Gemini...")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
     prompt = f"""
-    Create a viral YouTube Shorts title and description for a 30-second Lo-Fi / Slowed + Reverb instrumental music Short.
+    Create a viral YouTube Shorts title and description for a 30-second Lo-Fi / Slowed + Reverb vocal song edit.
+    Song & Artist: {song_name}
     Visual mood: {visual_mood}
-    Source track hint: {track_name}
 
     STRICT RULES:
-    - No voiceover or lyrics — pure late-night chill / study / rain / midnight drive aesthetic.
+    - Include the song title naturally.
     - Return ONLY a single JSON object with keys:
-      - "title": catchy aesthetic title under 65 chars including "Slowed + Reverb" and 2 hashtags (#lofi #slowedandreverb #shorts)
-      - "description": 2 short atmospheric lines + 8 relevant hashtags (#lofi #slowedandreverb #chillbeats #latenightvibes #studymusic #aesthetic #indianlofi #shorts)
+      - "title": catchy title under 65 chars including "(Slowed + Reverb)" and 2 hashtags (#lofi #slowedandreverb #shorts)
+      - "description": 2 short late-night vibe lines + 8 relevant hashtags (#lofi #slowedandreverb #chillvibes #latenightdrive #aesthetic #englishlofi #sadsongs #shorts)
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -167,21 +165,20 @@ def generate_lofi_metadata(track_name, visual_mood):
     if isinstance(data, list):
         data = data[0]
 
-    title = str(data.get("title", "Midnight Rain — Lo-Fi (Slowed + Reverb) #lofi #shorts"))[:95]
-    desc = str(data.get("description", "Late night slowed + reverb vibes. Use headphones 🎧\n\n#lofi #slowedandreverb #shorts"))[:500]
+    title = str(data.get("title", f"{song_name} (Slowed + Reverb) #lofi #shorts"))[:95]
+    desc = str(data.get("description", f"{song_name} — Slowed + Reverb. Use headphones 🎧\n\n#lofi #slowedandreverb #shorts"))[:500]
     print("Title ready:", title)
     return title, desc
 
 def render_slowed_reverb_short():
     print("[4/4] Applying Slowed + Reverb FX and rendering 30-sec Short...")
-    # Slow down pitch & tempo by 14% (asetrate=44100*0.86), resample back to 44100Hz, add lush reverb (aecho) + warm lowpass
+    # Start at 25s (-ss 25) so the chorus/vocals hit immediately; slow down 12% + lush reverb
     audio_fx = (
         "aresample=44100,"
-        "asetrate=44100*0.86,"
+        "asetrate=44100*0.88,"
         "aresample=44100,"
-        "aecho=0.8:0.88:60|90:0.35|0.25,"
-        "lowpass=f=4800,"
-        "afade=t=in:st=0:d=1.5,"
+        "aecho=0.8:0.88:55|85:0.32|0.22,"
+        "afade=t=in:st=0:d=1.2,"
         "afade=t=out:st=28:d=2"
     )
     video_fx = (
@@ -193,7 +190,7 @@ def render_slowed_reverb_short():
     cmd = [
         "ffmpeg", "-y",
         "-stream_loop", "-1", "-i", "bg.mp4",
-        "-stream_loop", "-1", "-i", "raw_audio.audio",
+        "-ss", "25", "-stream_loop", "-1", "-i", "raw_song.mp3",
         "-vf", video_fx,
         "-af", audio_fx,
         "-map", "0:v",
@@ -206,7 +203,7 @@ def render_slowed_reverb_short():
     subprocess.run(cmd, check=True, timeout=120)
 
 def upload_to_youtube(title, description):
-    print("Uploading Lo-Fi Short to YouTube...")
+    print("Uploading Lo-Fi Vocal Short to YouTube...")
     creds = Credentials(
         token=None,
         refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -234,11 +231,11 @@ def upload_to_youtube(title, description):
 
 if __name__ == "__main__":
     history = load_history()
-    track_id, track_name = download_royalty_free_audio(history)
+    track_id, song_name = download_vocal_song(history)
     visual_mood = download_aesthetic_visual()
-    title, desc = generate_lofi_metadata(track_name, visual_mood)
+    title, desc = generate_lofi_metadata(song_name, visual_mood)
     render_slowed_reverb_short()
     upload_to_youtube(title, desc)
     history.append(track_id)
     save_history(history)
-            
+    
