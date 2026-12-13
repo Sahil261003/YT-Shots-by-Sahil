@@ -10,16 +10,23 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 HISTORY_FILE = "history.json"
+SONGS_DIR = "songs"
 
 VISUAL_QUERIES = [
-    "night city rain",
-    "tokyo night neon",
-    "rain window",
+    "night city traffic",
+    "tokyo street night",
+    "rain on window",
     "sunset clouds timelapse",
-    "night drive highway",
-    "moon night sky",
-    "cozy coffee rain",
-    "ocean waves sunset"
+    "highway night driving",
+    "full moon night sky",
+    "ocean waves sunset",
+    "neon city lights",
+    "forest mist morning",
+    "fireplace cozy night",
+    "train window scenery",
+    "starry night milky way",
+    "clouds aerial view",
+    "city skyline dusk"
 ]
 
 def load_history():
@@ -30,28 +37,32 @@ def load_history():
 
 def save_history(history):
     with open(HISTORY_FILE, "w") as f:
-        json.dump(history[-300:], f)
+        json.dump(history[-500:], f)
 
-def download_vocal_song(history):
-    print("[1/4] Fetching real vocal song from Jamendo API...")
+def download_hindi_punjabi_song(history):
+    print("[1/4] Fetching Hindi / Punjabi vocal song...")
     client_id = os.environ["JAMENDO_CLIENT_ID"].strip()
     headers = {"User-Agent": "YTShortsLoFiBot/1.0 (https://github.com)"}
 
-    # Try multiple broad vocal queries & random offsets so it always finds fresh songs
-    search_configs = [
-        {"vocalinstrumental": "vocal", "order": "popularity_week", "offset": random.randint(0, 60)},
-        {"vocalinstrumental": "vocal", "order": "popularity_month", "offset": random.randint(0, 100)},
-        {"vocalinstrumental": "vocal", "order": "popularity_total", "offset": random.randint(0, 150)},
-        {"fuzzytags": "pop", "order": "popularity_total", "offset": random.randint(0, 80)},
-        {"order": "popularity_week", "offset": random.randint(0, 50)},
+    # 1. Search Jamendo specifically for Hindi, Punjabi & Indian vocal tracks
+    indian_queries = [
+        {"lang": "hi", "vocalinstrumental": "vocal"},
+        {"lang": "pa", "vocalinstrumental": "vocal"},
+        {"search": "hindi", "vocalinstrumental": "vocal"},
+        {"search": "punjabi", "vocalinstrumental": "vocal"},
+        {"fuzzytags": "bollywood", "vocalinstrumental": "vocal"},
+        {"fuzzytags": "punjabi", "vocalinstrumental": "vocal"},
+        {"fuzzytags": "indian", "vocalinstrumental": "vocal"},
     ]
+    random.shuffle(indian_queries)
 
-    for cfg in search_configs:
+    for cfg in indian_queries:
         url = "https://api.jamendo.com/v3.0/tracks/"
         params = {
             "client_id": client_id,
             "format": "json",
             "limit": 30,
+            "order": "popularity_total",
             **cfg
         }
         try:
@@ -60,19 +71,17 @@ def download_vocal_song(history):
             print("Jamendo network error:", e)
             continue
 
-        api_headers = res.get("headers", {})
-        if api_headers.get("status") != "success":
-            raise RuntimeError(f"Jamendo API error: {api_headers.get('error_message', api_headers)}")
+        if res.get("headers", {}).get("status") != "success":
+            continue
 
         tracks = res.get("results", [])
-        print(f"Jamendo returned {len(tracks)} tracks for {cfg}")
         random.shuffle(tracks)
 
         for t in tracks:
             track_id = f"jamendo_{t.get('id')}"
             audio_url = t.get("audio") or t.get("audiodownload") or ""
             duration = int(t.get("duration", 0))
-            title = t.get("name", "Late Night Vibes")
+            title = t.get("name", "Desi Lo-Fi Vibes")
             artist = t.get("artist_name", "")
 
             if track_id not in history and audio_url and duration >= 45:
@@ -87,16 +96,33 @@ def download_vocal_song(history):
                                 if chunk:
                                     f.write(chunk)
                     song_label = f"{title} - {artist}" if artist else title
-                    print(f"Downloaded vocal song: {song_label} ({duration}s)")
+                    print(f"Downloaded Hindi/Punjabi Jamendo song: {song_label} ({duration}s)")
                     return track_id, song_label
                 except Exception as e:
                     print("Skipping slow track:", e)
                     continue
 
-    raise RuntimeError("No fresh vocal tracks returned from Jamendo.")
+    # 2. Fallback to songs/ folder in repo (for Hindi/Punjabi MP3s you upload from Pixabay Music)
+    if os.path.exists(SONGS_DIR):
+        local_songs = [
+            f for f in os.listdir(SONGS_DIR)
+            if f.lower().endswith((".mp3", ".m4a", ".wav", ".ogg"))
+        ]
+        if local_songs:
+            unused = [s for s in local_songs if f"local_{s}" not in history]
+            pool = unused if unused else local_songs
+            chosen = random.choice(pool)
+            src_path = os.path.join(SONGS_DIR, chosen)
+            with open(src_path, "rb") as src, open("raw_song.mp3", "wb") as dst:
+                dst.write(src.read())
+            clean_name = os.path.splitext(chosen)[0].replace("_", " ").replace("-", " ")
+            print(f"Loaded Hindi/Punjabi song from songs/ folder: {clean_name}")
+            return f"local_{chosen}", clean_name
 
-def download_aesthetic_visual():
-    print("[2/4] Downloading aesthetic vertical loop...")
+    raise RuntimeError("No fresh Hindi/Punjabi songs left on Jamendo. Upload Hindi/Punjabi MP3s into the songs/ folder!")
+
+def download_aesthetic_visual(history):
+    print("[2/4] Downloading fresh full-length aesthetic visual...")
     headers = {"User-Agent": "YTShortsLoFiBot/1.0 (https://github.com)"}
     queries = VISUAL_QUERIES.copy()
     random.shuffle(queries)
@@ -108,7 +134,7 @@ def download_aesthetic_visual():
             "generator": "search",
             "gsrsearch": f"filetype:video {term}",
             "gsrnamespace": 6,
-            "gsrlimit": 12,
+            "gsrlimit": 20,
             "prop": "videoinfo",
             "viprop": "url|size"
         }
@@ -120,41 +146,45 @@ def download_aesthetic_visual():
         pages = list(res.get("query", {}).get("pages", {}).values())
         random.shuffle(pages)
         for p in pages:
+            vid_key = f"vid_{p.get('pageid', '')}"
             vinfo = p.get("videoinfo", [{}])[0]
             vurl = vinfo.get("url", "")
             size = vinfo.get("size", 0)
-            if vurl and 500_000 < size < 18_000_000:
+
+            if vid_key not in history and vurl and 1_500_000 < size < 25_000_000:
                 try:
                     start = time.time()
-                    with requests.get(vurl, headers=headers, stream=True, timeout=(10, 20)) as r:
+                    with requests.get(vurl, headers=headers, stream=True, timeout=(10, 25)) as r:
                         r.raise_for_status()
                         with open("bg.mp4", "wb") as f:
                             for chunk in r.iter_content(chunk_size=65536):
-                                if time.time() - start > 30:
+                                if time.time() - start > 35:
                                     raise TimeoutError("Video download timeout")
                                 if chunk:
                                     f.write(chunk)
-                    print(f"Downloaded visual ({size // 1024} KB)")
-                    return term
+                    print(f"Downloaded fresh visual ({size // 1024} KB) for '{term}'")
+                    return term, vid_key
                 except Exception as e:
                     print("Skipping slow video:", e)
                     continue
-    raise RuntimeError("Could not download aesthetic visual clip.")
+
+    raise RuntimeError("Could not download a fresh aesthetic visual clip.")
 
 def generate_lofi_metadata(song_name, visual_mood):
-    print("[3/4] Generating aesthetic Lo-Fi title & tags with Gemini...")
+    print("[3/4] Generating Hindi/Punjabi Lo-Fi title & tags with Gemini...")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
     prompt = f"""
-    Create a viral YouTube Shorts title and description for a 30-second Lo-Fi / Slowed + Reverb vocal song edit.
+    Create a viral YouTube Shorts title and description for an Indian 30-second Hindi or Punjabi Lo-Fi / Slowed + Reverb song edit.
     Song & Artist: {song_name}
     Visual mood: {visual_mood}
 
     STRICT RULES:
+    - Target Indian listeners (Hindi / Punjabi Lo-Fi audience).
     - Include the song title naturally.
     - Return ONLY a single JSON object with keys:
-      - "title": catchy title under 65 chars including "(Slowed + Reverb)" and 2 hashtags (#lofi #slowedandreverb #shorts)
-      - "description": 2 short late-night vibe lines + 8 relevant hashtags (#lofi #slowedandreverb #chillvibes #latenightdrive #aesthetic #englishlofi #sadsongs #shorts)
+      - "title": catchy title under 65 chars including "(Slowed + Reverb)" and 2 hashtags (#hindilofi #punjabilofi #shorts)
+      - "description": 2 short late-night / monsoon / long-drive vibe lines in Hinglish or English + 8 hashtags (#hindilofi #punjabilofi #slowedandreverb #bollywoodlofi #latenightvibes #desilofi #aesthetic #shorts)
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -165,8 +195,8 @@ def generate_lofi_metadata(song_name, visual_mood):
     if isinstance(data, list):
         data = data[0]
 
-    title = str(data.get("title", f"{song_name} (Slowed + Reverb) #lofi #shorts"))[:95]
-    desc = str(data.get("description", f"{song_name} — Slowed + Reverb. Use headphones 🎧\n\n#lofi #slowedandreverb #shorts"))[:500]
+    title = str(data.get("title", f"{song_name} (Slowed + Reverb) #hindilofi #shorts"))[:95]
+    desc = str(data.get("description", f"{song_name} — Slowed + Reverb. Use headphones 🎧\n\n#hindilofi #punjabilofi #slowedandreverb #shorts"))[:500]
     print("Title ready:", title)
     return title, desc
 
@@ -202,7 +232,7 @@ def render_slowed_reverb_short():
     subprocess.run(cmd, check=True, timeout=120)
 
 def upload_to_youtube(title, description):
-    print("Uploading Lo-Fi Vocal Short to YouTube...")
+    print("Uploading Hindi/Punjabi Lo-Fi Short to YouTube...")
     creds = Credentials(
         token=None,
         refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -230,11 +260,11 @@ def upload_to_youtube(title, description):
 
 if __name__ == "__main__":
     history = load_history()
-    track_id, song_name = download_vocal_song(history)
-    visual_mood = download_aesthetic_visual()
+    track_id, song_name = download_hindi_punjabi_song(history)
+    visual_mood, vid_key = download_aesthetic_visual(history)
     title, desc = generate_lofi_metadata(song_name, visual_mood)
     render_slowed_reverb_short()
     upload_to_youtube(title, desc)
-    history.append(track_id)
+    history.extend([track_id, vid_key])
     save_history(history)
     
