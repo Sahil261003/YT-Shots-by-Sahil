@@ -11,17 +11,6 @@ from googleapiclient.http import MediaFileUpload
 
 HISTORY_FILE = "history.json"
 
-GENRE_TAGS = [
-    "pop",
-    "rnb",
-    "indie",
-    "chillout",
-    "electronic",
-    "acoustic",
-    "soul",
-    "lofi"
-]
-
 VISUAL_QUERIES = [
     "night city rain",
     "tokyo night neon",
@@ -46,39 +35,50 @@ def save_history(history):
 def download_vocal_song(history):
     print("[1/4] Fetching real vocal song from Jamendo API...")
     client_id = os.environ["JAMENDO_CLIENT_ID"].strip()
-    tags = GENRE_TAGS.copy()
-    random.shuffle(tags)
+    headers = {"User-Agent": "YTShortsLoFiBot/1.0 (https://github.com)"}
 
-    for tag in tags:
+    # Try multiple broad vocal queries & random offsets so it always finds fresh songs
+    search_configs = [
+        {"vocalinstrumental": "vocal", "order": "popularity_week", "offset": random.randint(0, 60)},
+        {"vocalinstrumental": "vocal", "order": "popularity_month", "offset": random.randint(0, 100)},
+        {"vocalinstrumental": "vocal", "order": "popularity_total", "offset": random.randint(0, 150)},
+        {"fuzzytags": "pop", "order": "popularity_total", "offset": random.randint(0, 80)},
+        {"order": "popularity_week", "offset": random.randint(0, 50)},
+    ]
+
+    for cfg in search_configs:
         url = "https://api.jamendo.com/v3.0/tracks/"
         params = {
             "client_id": client_id,
             "format": "json",
-            "limit": 25,
-            "vocalinstrumental": "vocal",  # Strictly vocal songs (never solo piano/instrumental)
-            "tags": tag,
-            "order": "popularity_total",
-            "audioformat": "mp32"
+            "limit": 30,
+            **cfg
         }
         try:
-            res = requests.get(url, params=params, timeout=(10, 20)).json()
+            res = requests.get(url, params=params, headers=headers, timeout=(10, 20)).json()
         except Exception as e:
-            print("Jamendo request error:", e)
+            print("Jamendo network error:", e)
             continue
 
+        api_headers = res.get("headers", {})
+        if api_headers.get("status") != "success":
+            raise RuntimeError(f"Jamendo API error: {api_headers.get('error_message', api_headers)}")
+
         tracks = res.get("results", [])
+        print(f"Jamendo returned {len(tracks)} tracks for {cfg}")
         random.shuffle(tracks)
+
         for t in tracks:
             track_id = f"jamendo_{t.get('id')}"
-            audio_url = t.get("audio", "")
+            audio_url = t.get("audio") or t.get("audiodownload") or ""
             duration = int(t.get("duration", 0))
             title = t.get("name", "Late Night Vibes")
             artist = t.get("artist_name", "")
 
-            if track_id not in history and audio_url and duration >= 60:
+            if track_id not in history and audio_url and duration >= 45:
                 try:
                     start = time.time()
-                    with requests.get(audio_url, stream=True, timeout=(10, 25)) as r:
+                    with requests.get(audio_url, headers=headers, stream=True, timeout=(10, 25)) as r:
                         r.raise_for_status()
                         with open("raw_song.mp3", "wb") as f:
                             for chunk in r.iter_content(chunk_size=65536):
@@ -172,7 +172,6 @@ def generate_lofi_metadata(song_name, visual_mood):
 
 def render_slowed_reverb_short():
     print("[4/4] Applying Slowed + Reverb FX and rendering 30-sec Short...")
-    # Start at 25s (-ss 25) so the chorus/vocals hit immediately; slow down 12% + lush reverb
     audio_fx = (
         "aresample=44100,"
         "asetrate=44100*0.88,"
