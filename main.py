@@ -2,31 +2,41 @@ import os
 import json
 import time
 import random
+import asyncio
 import subprocess
 import requests
+import edge_tts
 from google import genai
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 HISTORY_FILE = "history.json"
-SONGS_DIR = "songs"
+
+HINDI_VOICES = [
+    ("hi-IN-MadhurNeural", "Male"),
+    ("hi-IN-SwaraNeural", "Female"),
+]
+
+MOVIE_CATEGORIES = [
+    "Bollywood suspense thriller or mystery movie",
+    "South Indian blockbuster action or psychological thriller movie (Hindi dubbed)",
+    "Hollywood mind-bending sci-fi or thriller movie explained in Hindi",
+    "Underrated Indian crime thriller movie with a shocking climax twist",
+    "Famous South Indian mystery movie hidden detail that most viewers missed",
+]
 
 VISUAL_QUERIES = [
     "night city traffic",
-    "tokyo street night",
     "rain on window",
-    "sunset clouds timelapse",
     "highway night driving",
-    "full moon night sky",
-    "ocean waves sunset",
     "neon city lights",
+    "full moon night sky",
     "forest mist morning",
-    "fireplace cozy night",
     "train window scenery",
-    "starry night milky way",
-    "clouds aerial view",
-    "city skyline dusk"
+    "dark clouds storm timelapse",
+    "tokyo street night",
+    "ocean waves night",
 ]
 
 def load_history():
@@ -39,104 +49,133 @@ def save_history(history):
     with open(HISTORY_FILE, "w") as f:
         json.dump(history[-500:], f)
 
-def download_hindi_punjabi_song(history):
-    print("[1/4] Fetching Hindi / Punjabi vocal song...")
-    client_id = os.environ["JAMENDO_CLIENT_ID"].strip()
-    headers = {"User-Agent": "YTShortsLoFiBot/1.0 (https://github.com)"}
+def generate_movie_script(history):
+    print("[1/5] Generating Hindi Movie Explainer script with Gemini...")
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    category = random.choice(MOVIE_CATEGORIES)
+    recent_titles = [h.replace("movie_", "") for h in history if h.startswith("movie_")][-40:]
 
-    # 1. Search Jamendo specifically for Hindi, Punjabi & Indian vocal tracks
-    indian_queries = [
-        {"lang": "hi", "vocalinstrumental": "vocal"},
-        {"lang": "pa", "vocalinstrumental": "vocal"},
-        {"search": "hindi", "vocalinstrumental": "vocal"},
-        {"search": "punjabi", "vocalinstrumental": "vocal"},
-        {"fuzzytags": "bollywood", "vocalinstrumental": "vocal"},
-        {"fuzzytags": "punjabi", "vocalinstrumental": "vocal"},
-        {"fuzzytags": "indian", "vocalinstrumental": "vocal"},
+    prompt = f"""
+    You are a viral Indian YouTube Shorts movie storyteller (like Bollywood, South Indian Hindi-dubbed, and Hollywood movie explainer channels).
+    Category: {category}
+    Do NOT pick any of these already-covered movies: {recent_titles}
+
+    Write a gripping 45-to-50-second YouTube Short voiceover script in natural spoken Hindi (written in Devanagari script so Hindi TTS pronounces every word clearly, with simple everyday Hindi words—no heavy Sanskrit).
+
+    STRUCTURE:
+    1. First 3 seconds: Shocking hook naming the movie and the crazy twist/detail.
+    2. Middle 35 seconds: Fast-paced, suspenseful explanation of the scene/plot twist in simple spoken Hindi.
+    3. Final 5 seconds: Mind-blowing climax reveal + quick CTA ("ऐसी और मूवी स्टोरीज के लिए सब्सक्राइब करें").
+
+    Return ONLY a single JSON object with keys:
+    - "movie_key": short English slug of the movie name (e.g., "drishyam_2", "maharaja_2024", "inception")
+    - "script": 105 to 125 words of natural spoken Hindi (Devanagari) with clean punctuation (full stops and commas for natural voice pauses)
+    - "title": viral Hinglish YouTube Short title under 70 chars (e.g., "Maharaja Movie का सबसे बड़ा राज़ 😱 | Movie Explained in Hindi #shorts")
+    - "description": 2 short Hinglish lines about the movie + 8 hashtags (#movieexplainedinhindi #bollywood #southmovie #hindidubbed #movierecap #thriller #hiddenDetails #shorts)
+    """
+
+    response = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt,
+        config={"response_mime_type": "application/json"},
+    )
+    data = json.loads(response.text)
+    if isinstance(data, list):
+        data = data[0]
+
+    movie_key = "movie_" + str(data.get("movie_key", f"film_{int(time.time())}")).lower().replace(" ", "_")
+    script = str(data.get("script", "")).strip()
+    title = str(data.get("title", "Movie Explained in Hindi 😱 #movieexplainedinhindi #shorts"))[:95]
+    desc = str(data.get("description", "Full movie twist explained in Hindi! 🎬\n\n#movieexplainedinhindi #southmovie #bollywood #shorts"))[:500]
+
+    if not script:
+        raise RuntimeError("Gemini returned an empty movie script.")
+
+    print(f"Topic ready: {movie_key} | Title: {title}")
+    return movie_key, script, title, desc
+
+async def _synthesize_voice_and_subs(script_text, voice_id):
+    communicate = edge_tts.Communicate(script_text, voice_id, rate="+6%")
+    submaker = edge_tts.SubMaker()
+    with open("voice.mp3", "wb") as audio_file:
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio_file.write(chunk["data"])
+            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                submaker.feed(chunk)
+
+    srt_content = submaker.get_srt()
+    with open("captions.srt", "w", encoding="utf-8") as srt_file:
+        srt_file.write(srt_content)
+
+def create_hindi_voiceover(script_text):
+    voice_id, gender = random.choice(HINDI_VOICES)
+    print(f"[2/5] Generating {gender} Hindi voiceover ({voice_id}) + synced captions...")
+    asyncio.run(_synthesize_voice_and_subs(script_text, voice_id))
+    if not os.path.exists("voice.mp3") or os.path.getsize("voice.mp3") < 5000:
+        raise RuntimeError("Voiceover generation failed or returned empty audio.")
+
+def get_audio_duration(filepath):
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        filepath,
     ]
-    random.shuffle(indian_queries)
+    out = subprocess.check_output(cmd).decode().strip()
+    return float(out)
 
-    for cfg in indian_queries:
-        url = "https://api.jamendo.com/v3.0/tracks/"
-        params = {
-            "client_id": client_id,
-            "format": "json",
-            "limit": 30,
-            "order": "popularity_total",
-            **cfg
-        }
-        try:
-            res = requests.get(url, params=params, headers=headers, timeout=(10, 20)).json()
-        except Exception as e:
-            print("Jamendo network error:", e)
-            continue
-
-        if res.get("headers", {}).get("status") != "success":
-            continue
-
+def download_suspense_bgm():
+    print("[3/5] Fetching subtle suspense background music from Jamendo...")
+    client_id = os.environ["JAMENDO_CLIENT_ID"].strip()
+    headers = {"User-Agent": "YTShortsMovieBot/1.0 (https://github.com)"}
+    params = {
+        "client_id": client_id,
+        "format": "json",
+        "limit": 25,
+        "vocalinstrumental": "instrumental",
+        "fuzzytags": random.choice(["cinematic", "dark", "suspense", "ambient", "dramatic"]),
+        "order": "popularity_total",
+    }
+    try:
+        res = requests.get("https://api.jamendo.com/v3.0/tracks/", params=params, headers=headers, timeout=(10, 20)).json()
         tracks = res.get("results", [])
         random.shuffle(tracks)
-
         for t in tracks:
-            track_id = f"jamendo_{t.get('id')}"
             audio_url = t.get("audio") or t.get("audiodownload") or ""
-            duration = int(t.get("duration", 0))
-            title = t.get("name", "Desi Lo-Fi Vibes")
-            artist = t.get("artist_name", "")
+            if audio_url and int(t.get("duration", 0)) >= 40:
+                with requests.get(audio_url, headers=headers, stream=True, timeout=(10, 25)) as r:
+                    r.raise_for_status()
+                    with open("bgm.mp3", "wb") as f:
+                        for chunk in r.iter_content(chunk_size=65536):
+                            if chunk:
+                                f.write(chunk)
+                print("Downloaded suspense BGM:", t.get("name", "Cinematic Track"))
+                return True
+    except Exception as e:
+        print("BGM fallback (voice-only):", e)
+    return False
 
-            if track_id not in history and audio_url and duration >= 45:
-                try:
-                    start = time.time()
-                    with requests.get(audio_url, headers=headers, stream=True, timeout=(10, 25)) as r:
-                        r.raise_for_status()
-                        with open("raw_song.mp3", "wb") as f:
-                            for chunk in r.iter_content(chunk_size=65536):
-                                if time.time() - start > 30:
-                                    raise TimeoutError("Song download timeout")
-                                if chunk:
-                                    f.write(chunk)
-                    song_label = f"{title} - {artist}" if artist else title
-                    print(f"Downloaded Hindi/Punjabi Jamendo song: {song_label} ({duration}s)")
-                    return track_id, song_label
-                except Exception as e:
-                    print("Skipping slow track:", e)
-                    continue
-
-    # 2. Fallback to songs/ folder in repo (for Hindi/Punjabi MP3s you upload from Pixabay Music)
-    if os.path.exists(SONGS_DIR):
-        local_songs = [
-            f for f in os.listdir(SONGS_DIR)
-            if f.lower().endswith((".mp3", ".m4a", ".wav", ".ogg"))
-        ]
-        if local_songs:
-            unused = [s for s in local_songs if f"local_{s}" not in history]
-            pool = unused if unused else local_songs
-            chosen = random.choice(pool)
-            src_path = os.path.join(SONGS_DIR, chosen)
-            with open(src_path, "rb") as src, open("raw_song.mp3", "wb") as dst:
-                dst.write(src.read())
-            clean_name = os.path.splitext(chosen)[0].replace("_", " ").replace("-", " ")
-            print(f"Loaded Hindi/Punjabi song from songs/ folder: {clean_name}")
-            return f"local_{chosen}", clean_name
-
-    raise RuntimeError("No fresh Hindi/Punjabi songs left on Jamendo. Upload Hindi/Punjabi MP3s into the songs/ folder!")
-
-def download_aesthetic_visual(history):
-    print("[2/4] Downloading fresh full-length aesthetic visual...")
-    headers = {"User-Agent": "YTShortsLoFiBot/1.0 (https://github.com)"}
+def download_dramatic_visuals(history):
+    print("[4/5] Downloading 3 fresh cinematic clips for fast-cut pacing...")
+    headers = {"User-Agent": "YTShortsMovieBot/1.0 (https://github.com)"}
     queries = VISUAL_QUERIES.copy()
     random.shuffle(queries)
+    downloaded_files = []
+    used_vid_keys = []
 
     for term in queries:
+        if len(downloaded_files) >= 3:
+            break
         params = {
             "action": "query",
             "format": "json",
             "generator": "search",
             "gsrsearch": f"filetype:video {term}",
             "gsrnamespace": 6,
-            "gsrlimit": 20,
+            "gsrlimit": 15,
             "prop": "videoinfo",
-            "viprop": "url|size"
+            "viprop": "url|size",
         }
         try:
             res = requests.get("https://commons.wikimedia.org/w/api.php", params=params, headers=headers, timeout=(10, 15)).json()
@@ -150,108 +189,113 @@ def download_aesthetic_visual(history):
             vinfo = p.get("videoinfo", [{}])[0]
             vurl = vinfo.get("url", "")
             size = vinfo.get("size", 0)
-
-            if vid_key not in history and vurl and 1_500_000 < size < 25_000_000:
+            if vid_key not in history and vid_key not in used_vid_keys and vurl and 1_200_000 < size < 25_000_000:
+                fname = f"clip_{len(downloaded_files)}.mp4"
                 try:
                     start = time.time()
                     with requests.get(vurl, headers=headers, stream=True, timeout=(10, 25)) as r:
                         r.raise_for_status()
-                        with open("bg.mp4", "wb") as f:
+                        with open(fname, "wb") as f:
                             for chunk in r.iter_content(chunk_size=65536):
                                 if time.time() - start > 35:
-                                    raise TimeoutError("Video download timeout")
+                                    raise TimeoutError("Clip timeout")
                                 if chunk:
                                     f.write(chunk)
-                    print(f"Downloaded fresh visual ({size // 1024} KB) for '{term}'")
-                    return term, vid_key
+                    downloaded_files.append(fname)
+                    used_vid_keys.append(vid_key)
+                    print(f"Downloaded {fname} ({size // 1024} KB) for '{term}'")
+                    break
                 except Exception as e:
-                    print("Skipping slow video:", e)
+                    print("Skipping slow clip:", e)
                     continue
 
-    raise RuntimeError("Could not download a fresh aesthetic visual clip.")
+    if not downloaded_files:
+        raise RuntimeError("Could not download dramatic visual clips.")
+    return downloaded_files, used_vid_keys
 
-def generate_lofi_metadata(song_name, visual_mood):
-    print("[3/4] Generating Hindi/Punjabi Lo-Fi title & tags with Gemini...")
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+def render_movie_short(clip_files, has_bgm, duration):
+    print(f"[5/5] Rendering {duration:.1f}s Hindi Movie Short with captions & BGM...")
+    seg_len = max(4.0, (duration / len(clip_files)) + 0.5)
 
-    prompt = f"""
-    Create a viral YouTube Shorts title and description for an Indian 30-second Hindi or Punjabi Lo-Fi / Slowed + Reverb song edit.
-    Song & Artist: {song_name}
-    Visual mood: {visual_mood}
+    # Normalize each clip to 1080x1920 vertical dark cinematic look and concatenate
+    norm_files = []
+    for idx, cf in enumerate(clip_files):
+        out_cf = f"norm_{idx}.mp4"
+        cmd_norm = [
+            "ffmpeg", "-y",
+            "-stream_loop", "-1", "-i", cf,
+            "-t", f"{seg_len:.2f}",
+            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.14:contrast=1.12:saturation=1.10",
+            "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+            out_cf,
+        ]
+        subprocess.run(cmd_norm, check=True, timeout=90)
+        norm_files.append(out_cf)
 
-    STRICT RULES:
-    - Target Indian listeners (Hindi / Punjabi Lo-Fi audience).
-    - Include the song title naturally.
-    - Return ONLY a single JSON object with keys:
-      - "title": catchy title under 65 chars including "(Slowed + Reverb)" and 2 hashtags (#hindilofi #punjabilofi #shorts)
-      - "description": 2 short late-night / monsoon / long-drive vibe lines in Hinglish or English + 8 hashtags (#hindilofi #punjabilofi #slowedandreverb #bollywoodlofi #latenightvibes #desilofi #aesthetic #shorts)
-    """
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={"response_mime_type": "application/json"}
-    )
-    data = json.loads(response.text)
-    if isinstance(data, list):
-        data = data[0]
+    with open("concat.txt", "w") as f:
+        for nf in norm_files:
+            f.write(f"file '{nf}'\n")
 
-    title = str(data.get("title", f"{song_name} (Slowed + Reverb) #hindilofi #shorts"))[:95]
-    desc = str(data.get("description", f"{song_name} — Slowed + Reverb. Use headphones 🎧\n\n#hindilofi #punjabilofi #slowedandreverb #shorts"))[:500]
-    print("Title ready:", title)
-    return title, desc
-
-def render_slowed_reverb_short():
-    print("[4/4] Applying Slowed + Reverb FX and rendering 30-sec Short...")
-    audio_fx = (
-        "aresample=44100,"
-        "asetrate=44100*0.88,"
-        "aresample=44100,"
-        "aecho=0.8:0.88:55|85:0.32|0.22,"
-        "afade=t=in:st=0:d=1.2,"
-        "afade=t=out:st=28:d=2"
-    )
-    video_fx = (
-        "scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
-        "eq=brightness=-0.10:contrast=1.06:saturation=1.15"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "merged_bg.mp4"],
+        check=True,
+        timeout=60,
     )
 
-    cmd = [
-        "ffmpeg", "-y",
-        "-stream_loop", "-1", "-i", "bg.mp4",
-        "-ss", "25", "-stream_loop", "-1", "-i", "raw_song.mp3",
-        "-vf", video_fx,
-        "-af", audio_fx,
-        "-map", "0:v",
-        "-map", "1:a",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-        "-c:a", "aac", "-b:a", "192k",
-        "-t", "30",
-        "final_short.mp4"
-    ]
-    subprocess.run(cmd, check=True, timeout=120)
+    has_subs = os.path.exists("captions.srt") and os.path.getsize("captions.srt") > 20
+    vf_chain = "subtitles=captions.srt:force_style='Fontsize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'" if has_subs else "null"
+
+    if has_bgm:
+        cmd_final = [
+            "ffmpeg", "-y",
+            "-i", "merged_bg.mp4",
+            "-i", "voice.mp3",
+            "-stream_loop", "-1", "-i", "bgm.mp3",
+            "-filter_complex",
+            f"[0:v]{vf_chain}[v];[1:a]volume=1.35[vo];[2:a]volume=0.14[bg];[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[a]",
+            "-map", "[v]", "-map", "[a]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "192k",
+            "-t", f"{duration:.2f}",
+            "final_short.mp4",
+        ]
+    else:
+        cmd_final = [
+            "ffmpeg", "-y",
+            "-i", "merged_bg.mp4",
+            "-i", "voice.mp3",
+            "-vf", vf_chain,
+            "-af", "volume=1.35",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "192k",
+            "-t", f"{duration:.2f}",
+            "final_short.mp4",
+        ]
+
+    subprocess.run(cmd_final, check=True, timeout=120)
 
 def upload_to_youtube(title, description):
-    print("Uploading Hindi/Punjabi Lo-Fi Short to YouTube...")
+    print("Uploading Hindi Movie Short to YouTube...")
     creds = Credentials(
         token=None,
         refresh_token=os.environ["YT_REFRESH_TOKEN"],
         token_uri="https://oauth2.googleapis.com/token",
         client_id=os.environ["YT_CLIENT_ID"],
         client_secret=os.environ["YT_CLIENT_SECRET"],
-        scopes=["https://www.googleapis.com/auth/youtube.upload"]
+        scopes=["https://www.googleapis.com/auth/youtube.upload"],
     )
     youtube = build("youtube", "v3", credentials=creds)
     body = {
         "snippet": {
             "title": title,
             "description": description,
-            "categoryId": "10"
+            "categoryId": "24",  # Entertainment
         },
         "status": {
             "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False
-        }
+            "selfDeclaredMadeForKids": False,
+        },
     }
     media = MediaFileUpload("final_short.mp4", chunksize=-1, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -260,11 +304,14 @@ def upload_to_youtube(title, description):
 
 if __name__ == "__main__":
     history = load_history()
-    track_id, song_name = download_hindi_punjabi_song(history)
-    visual_mood, vid_key = download_aesthetic_visual(history)
-    title, desc = generate_lofi_metadata(song_name, visual_mood)
-    render_slowed_reverb_short()
+    movie_key, script, title, desc = generate_movie_script(history)
+    create_hindi_voiceover(script)
+    voice_duration = min(58.0, get_audio_duration("voice.mp3") + 0.6)
+    has_bgm = download_suspense_bgm()
+    clip_files, used_vid_keys = download_dramatic_visuals(history)
+    render_movie_short(clip_files, has_bgm, voice_duration)
     upload_to_youtube(title, desc)
-    history.extend([track_id, vid_key])
+    history.append(movie_key)
+    history.extend(used_vid_keys)
     save_history(history)
     
