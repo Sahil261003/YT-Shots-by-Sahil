@@ -1,5 +1,6 @@
-google-api-python-client
-google-auth
 google-genai
-edge-tts
+google-api-python-client
+google-auth-httplib2
+google-auth-oauthlib
 requests
+edge-tts>=7.4.2
