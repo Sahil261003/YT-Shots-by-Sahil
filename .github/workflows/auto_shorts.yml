@@ -2,7 +2,9 @@ name: 24x7 YouTube Shorts Uploader
 
 on:
   schedule:
-    - cron: '0 */4 * * *'
+    # Runs 3x daily at peak Indian viewing windows:
+    # 08:00 UTC (1:30 PM IST), 13:00 UTC (6:30 PM IST), 17:00 UTC (10:30 PM IST)
+    - cron: '0 8,13,17 * * *'
   workflow_dispatch:
 
 permissions:
@@ -15,8 +17,8 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg and Hindi Fonts
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
 
       - name: Setup Python
         uses: actions/setup-python@v5
