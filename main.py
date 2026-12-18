@@ -157,10 +157,13 @@ def download_suspense_bgm():
     return False
 
 def download_dramatic_visuals(history):
-    print("[4/5] Downloading 3 fresh cinematic clips for fast-cut pacing...")
-    headers = {"User-Agent": "YTShortsMovieBot/1.0 (https://github.com)"}
+    print("[4/5] Downloading fresh cinematic clips for fast-cut pacing...")
+    headers = {"User-Agent": "YTShortsMovieBot/1.0 (https://github.com/Sahil261003)"}
     queries = VISUAL_QUERIES.copy()
     random.shuffle(queries)
+    # Broader fallback terms in case specific queries return empty
+    queries.extend(["night", "rain", "city", "traffic", "clouds", "ocean", "fire", "timelapse"])
+
     downloaded_files = []
     used_vid_keys = []
 
@@ -173,13 +176,14 @@ def download_dramatic_visuals(history):
             "generator": "search",
             "gsrsearch": f"filetype:video {term}",
             "gsrnamespace": 6,
-            "gsrlimit": 15,
+            "gsrlimit": 20,
             "prop": "videoinfo",
             "viprop": "url|size",
         }
         try:
             res = requests.get("https://commons.wikimedia.org/w/api.php", params=params, headers=headers, timeout=(10, 15)).json()
-        except Exception:
+        except Exception as e:
+            print(f"Wikimedia query error for '{term}':", e)
             continue
 
         pages = list(res.get("query", {}).get("pages", {}).values())
@@ -189,7 +193,7 @@ def download_dramatic_visuals(history):
             vinfo = p.get("videoinfo", [{}])[0]
             vurl = vinfo.get("url", "")
             size = vinfo.get("size", 0)
-            if vid_key not in history and vid_key not in used_vid_keys and vurl and 1_200_000 < size < 25_000_000:
+            if vid_key not in history and vid_key not in used_vid_keys and vurl and 400_000 < size < 40_000_000:
                 fname = f"clip_{len(downloaded_files)}.mp4"
                 try:
                     start = time.time()
@@ -209,8 +213,18 @@ def download_dramatic_visuals(history):
                     print("Skipping slow clip:", e)
                     continue
 
+    # Last-resort fallback: generate a dark atmospheric video locally with FFmpeg so the run never fails
     if not downloaded_files:
-        raise RuntimeError("Could not download dramatic visual clips.")
+        print("Wikimedia unavailable — generating dark atmospheric fallback background with FFmpeg...")
+        subprocess.run([
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "color=c=0x0d1117:s=1080x1920:d=15",
+            "-vf", "noise=alls=12:allf=t+u",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "clip_0.mp4"
+        ], check=True, timeout=30)
+        downloaded_files.append("clip_0.mp4")
+
     return downloaded_files, used_vid_keys
 
 def render_movie_short(clip_files, has_bgm, duration):
@@ -314,4 +328,4 @@ if __name__ == "__main__":
     history.append(movie_key)
     history.extend(used_vid_keys)
     save_history(history)
-    
+              
