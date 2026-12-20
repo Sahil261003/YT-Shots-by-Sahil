@@ -3,6 +3,7 @@ import json
 import time
 import random
 import asyncio
+import urllib.parse
 import subprocess
 import requests
 import edge_tts
@@ -13,30 +14,23 @@ from googleapiclient.http import MediaFileUpload
 
 HISTORY_FILE = "history.json"
 
-HINDI_VOICES = [
-    ("hi-IN-MadhurNeural", "Male"),
-    ("hi-IN-SwaraNeural", "Female"),
+# Distinct cartoon & superhero voice styles using pitch & speed
+VOICE_PROFILES = [
+    ("hi-IN-MadhurNeural", "Deep Superhero", "-15Hz", "+2%"),
+    ("hi-IN-MadhurNeural", "Fast Comic Narrator", "+0Hz", "+10%"),
+    ("hi-IN-SwaraNeural", "Energetic Cartoon Kid", "+25Hz", "+8%"),
+    ("hi-IN-SwaraNeural", "Bold Heroine", "-5Hz", "+4%"),
 ]
 
-MOVIE_CATEGORIES = [
-    "Bollywood suspense thriller or mystery movie",
-    "South Indian blockbuster action or psychological thriller movie (Hindi dubbed)",
-    "Hollywood mind-bending sci-fi or thriller movie explained in Hindi",
-    "Underrated Indian crime thriller movie with a shocking climax twist",
-    "Famous South Indian mystery movie hidden detail that most viewers missed",
-]
-
-VISUAL_QUERIES = [
-    "night city traffic",
-    "rain on window",
-    "highway night driving",
-    "neon city lights",
-    "full moon night sky",
-    "forest mist morning",
-    "train window scenery",
-    "dark clouds storm timelapse",
-    "tokyo street night",
-    "ocean waves night",
+STORY_THEMES = [
+    "an Indian street superhero with lightning powers fighting a shadow villain in a neon city",
+    "a funny cartoon cat and dog detective duo solving a midnight mystery",
+    "a young space ranger discovering a secret portal on Mars in comic-book style",
+    "a futuristic robotic ninja protecting a glowing cyberpunk village",
+    "a tiny cartoon dragon learning to control fire in a magical forest",
+    "a masked comic-book vigilante stopping a runaway glowing train at night",
+    "a clever cartoon monkey inventor building a flying scooter to beat a greedy villain",
+    "a superhero kid who can freeze time for 10 seconds during a city bank heist",
 ]
 
 def load_history():
@@ -49,71 +43,74 @@ def save_history(history):
     with open(HISTORY_FILE, "w") as f:
         json.dump(history[-500:], f)
 
-def generate_movie_script(history):
-    print("[1/5] Generating Hindi Movie Explainer script with Gemini...")
+def generate_comic_script(history):
+    print("[1/5] Generating unique Hindi Comic/Cartoon story with Gemini...")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    category = random.choice(MOVIE_CATEGORIES)
-    recent_titles = [h.replace("movie_", "") for h in history if h.startswith("movie_")][-40:]
+    theme = random.choice(STORY_THEMES)
+    recent_titles = [h.replace("comic_", "") for h in history if h.startswith("comic_")][-40:]
 
     prompt = f"""
-    You are a viral Indian YouTube Shorts movie storyteller (like Bollywood, South Indian Hindi-dubbed, and Hollywood movie explainer channels).
-    Category: {category}
-    Do NOT pick any of these already-covered movies: {recent_titles}
+    You are a viral Indian YouTube Shorts creator making original animated comic-book / cartoon mini-stories in Hindi.
+    Theme: {theme}
+    Do NOT repeat any of these previous story slugs: {recent_titles}
 
-    Write a gripping 45-to-50-second YouTube Short voiceover script in natural spoken Hindi (written in Devanagari script so Hindi TTS pronounces every word clearly, with simple everyday Hindi words—no heavy Sanskrit).
-
-    STRUCTURE:
-    1. First 3 seconds: Shocking hook naming the movie and the crazy twist/detail.
-    2. Middle 35 seconds: Fast-paced, suspenseful explanation of the scene/plot twist in simple spoken Hindi.
-    3. Final 5 seconds: Mind-blowing climax reveal + quick CTA ("ऐसी और मूवी स्टोरीज के लिए सब्सक्राइब करें").
+    Create a fresh, exciting 40-to-45-second story (no copyrighted Marvel/DC/Disney character names).
+    Write the spoken narration in natural everyday Hindi (Devanagari script) so Hindi TTS pronounces every word clearly.
 
     Return ONLY a single JSON object with keys:
-    - "movie_key": short English slug of the movie name (e.g., "drishyam_2", "maharaja_2024", "inception")
-    - "script": 105 to 125 words of natural spoken Hindi (Devanagari) with clean punctuation (full stops and commas for natural voice pauses)
-    - "title": viral Hinglish YouTube Short title under 70 chars (e.g., "Maharaja Movie का सबसे बड़ा राज़ 😱 | Movie Explained in Hindi #shorts")
-    - "description": 2 short Hinglish lines about the movie + 8 hashtags (#movieexplainedinhindi #bollywood #southmovie #hindidubbed #movierecap #thriller #hiddenDetails #shorts)
+    - "story_key": short English slug (e.g., "neon_lightning_hero")
+    - "script": 85 to 105 words of gripping spoken Hindi narration with clean punctuation (hook -> action/conflict -> twist ending -> quick CTA "पार्ट 2 के लिए सब्सक्राइब करें!")
+    - "panels": array of EXACTLY 4 concise English image prompts (12-18 words each) describing 4 sequential comic-book scenes matching the story (vibrant lighting, bold outlines, graphic novel / cartoon style, no text in image)
+    - "title": viral Hinglish YouTube Short title under 70 chars (e.g., "जब उसे मिली बिजली की शक्ति ⚡ | Superhero Comic in Hindi #shorts")
+    - "description": 2 short lines + hashtags (#hindicartoon #superhero #comic #animation #hindistories #shorts)
     """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={"response_mime_type": "application/json"},
-    )
+    response = None
+    for model_name in ["gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+        for attempt in range(3):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                break
+            except Exception as e:
+                print(f"Gemini retry ({model_name}, attempt {attempt+1}): {e}")
+                time.sleep(5)
+        if response:
+            break
+
+    if not response:
+        raise RuntimeError("All Gemini models temporarily unavailable.")
+
     data = json.loads(response.text)
     if isinstance(data, list):
         data = data[0]
 
-    movie_key = "movie_" + str(data.get("movie_key", f"film_{int(time.time())}")).lower().replace(" ", "_")
+    story_key = "comic_" + str(data.get("story_key", f"story_{int(time.time())}")).lower().replace(" ", "_")
     script = str(data.get("script", "")).strip()
-    title = str(data.get("title", "Movie Explained in Hindi 😱 #movieexplainedinhindi #shorts"))[:95]
-    desc = str(data.get("description", "Full movie twist explained in Hindi! 🎬\n\n#movieexplainedinhindi #southmovie #bollywood #shorts"))[:500]
+    panels = data.get("panels", [])
+    title = str(data.get("title", "Superhero Comic Story in Hindi ⚡ #shorts"))[:95]
+    desc = str(data.get("description", "Original animated comic story in Hindi!\n\n#hindicartoon #superhero #comic #shorts"))[:500]
 
-    if not script:
-        raise RuntimeError("Gemini returned an empty movie script.")
+    if not script or len(panels) < 1:
+        raise RuntimeError("Gemini returned empty script or missing panels.")
 
-    print(f"Topic ready: {movie_key} | Title: {title}")
-    return movie_key, script, title, desc
+    panels = panels[:4]
+    print(f"Story ready: {story_key} | Title: {title}")
+    return story_key, script, panels, title, desc
 
-async def _synthesize_voice_and_subs(script_text, voice_id):
-    communicate = edge_tts.Communicate(script_text, voice_id, rate="+6%")
-    submaker = edge_tts.SubMaker()
-    with open("voice.mp3", "wb") as audio_file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_file.write(chunk["data"])
-            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
-                submaker.feed(chunk)
+async def _synthesize_voice(script_text, voice_id, rate, pitch):
+    communicate = edge_tts.Communicate(script_text, voice_id, rate=rate, pitch=pitch)
+    await communicate.save("voice.mp3")
 
-    srt_content = submaker.get_srt()
-    with open("captions.srt", "w", encoding="utf-8") as srt_file:
-        srt_file.write(srt_content)
-
-def create_hindi_voiceover(script_text):
-    voice_id, gender = random.choice(HINDI_VOICES)
-    print(f"[2/5] Generating {gender} Hindi voiceover ({voice_id}) + synced captions...")
-    asyncio.run(_synthesize_voice_and_subs(script_text, voice_id))
+def create_character_voiceover(script_text):
+    voice_id, style, pitch, rate = random.choice(VOICE_PROFILES)
+    print(f"[2/5] Generating '{style}' Hindi voiceover ({voice_id}, pitch={pitch}, rate={rate})...")
+    asyncio.run(_synthesize_voice(script_text, voice_id, rate, pitch))
     if not os.path.exists("voice.mp3") or os.path.getsize("voice.mp3") < 5000:
-        raise RuntimeError("Voiceover generation failed or returned empty audio.")
+        raise RuntimeError("Voiceover generation failed.")
 
 def get_audio_duration(filepath):
     cmd = [
@@ -122,19 +119,18 @@ def get_audio_duration(filepath):
         "-of", "default=noprint_wrappers=1:nokey=1",
         filepath,
     ]
-    out = subprocess.check_output(cmd).decode().strip()
-    return float(out)
+    return float(subprocess.check_output(cmd).decode().strip())
 
-def download_suspense_bgm():
-    print("[3/5] Fetching subtle suspense background music from Jamendo...")
+def download_action_bgm():
+    print("[3/5] Fetching action/cinematic BGM from Jamendo...")
     client_id = os.environ["JAMENDO_CLIENT_ID"].strip()
-    headers = {"User-Agent": "YTShortsMovieBot/1.0 (https://github.com)"}
+    headers = {"User-Agent": "YTShortsComicBot/1.0"}
     params = {
         "client_id": client_id,
         "format": "json",
-        "limit": 25,
+        "limit": 20,
         "vocalinstrumental": "instrumental",
-        "fuzzytags": random.choice(["cinematic", "dark", "suspense", "ambient", "dramatic"]),
+        "fuzzytags": random.choice(["action", "electronic", "cinematic", "epic"]),
         "order": "popularity_total",
     }
     try:
@@ -143,132 +139,100 @@ def download_suspense_bgm():
         random.shuffle(tracks)
         for t in tracks:
             audio_url = t.get("audio") or t.get("audiodownload") or ""
-            if audio_url and int(t.get("duration", 0)) >= 40:
-                with requests.get(audio_url, headers=headers, stream=True, timeout=(10, 25)) as r:
-                    r.raise_for_status()
-                    with open("bgm.mp3", "wb") as f:
-                        for chunk in r.iter_content(chunk_size=65536):
-                            if chunk:
-                                f.write(chunk)
-                print("Downloaded suspense BGM:", t.get("name", "Cinematic Track"))
-                return True
+            if audio_url and int(t.get("duration", 0)) >= 35:
+                try:
+                    with requests.get(audio_url, headers=headers, stream=True, timeout=(10, 25)) as r:
+                        r.raise_for_status()
+                        with open("bgm.mp3", "wb") as f:
+                            for chunk in r.iter_content(chunk_size=65536):
+                                if chunk:
+                                    f.write(chunk)
+                    print("Downloaded BGM:", t.get("name", "Action Track"))
+                    return True
+                except Exception:
+                    continue
     except Exception as e:
         print("BGM fallback (voice-only):", e)
     return False
 
-def download_dramatic_visuals(history):
-    print("[4/5] Downloading fresh cinematic clips for fast-cut pacing...")
-    headers = {"User-Agent": "YTShortsMovieBot/1.0 (https://github.com/Sahil261003)"}
-    queries = VISUAL_QUERIES.copy()
-    random.shuffle(queries)
-    # Broader fallback terms in case specific queries return empty
-    queries.extend(["night", "rain", "city", "traffic", "clouds", "ocean", "fire", "timelapse"])
-
-    downloaded_files = []
-    used_vid_keys = []
-
-    for term in queries:
-        if len(downloaded_files) >= 3:
-            break
-        params = {
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrsearch": f"filetype:video {term}",
-            "gsrnamespace": 6,
-            "gsrlimit": 20,
-            "prop": "videoinfo",
-            "viprop": "url|size",
-        }
+def generate_comic_panels(panel_prompts):
+    print("[4/5] Generating 4 vertical comic-book panels...")
+    panel_files = []
+    for idx, p in enumerate(panel_prompts):
+        styled_prompt = (
+            f"comic book panel illustration, vibrant colors, bold ink outlines, "
+            f"dynamic action pose, dramatic lighting, {p}, no text, no speech bubbles, no watermark"
+        )
+        encoded = urllib.parse.quote(styled_prompt)
+        seed = random.randint(1, 999999)
+        url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true&seed={seed}"
+        fname = f"panel_{idx}.jpg"
         try:
-            res = requests.get("https://commons.wikimedia.org/w/api.php", params=params, headers=headers, timeout=(10, 15)).json()
+            r = requests.get(url, timeout=45)
+            r.raise_for_status()
+            if len(r.content) > 15000:
+                with open(fname, "wb") as f:
+                    f.write(r.content)
+                panel_files.append(fname)
+                print(f"Generated {fname} ({len(r.content) // 1024} KB)")
+            else:
+                print(f"Panel {idx} too small, skipping.")
         except Exception as e:
-            print(f"Wikimedia query error for '{term}':", e)
-            continue
+            print(f"Panel {idx} generation failed:", e)
 
-        pages = list(res.get("query", {}).get("pages", {}).values())
-        random.shuffle(pages)
-        for p in pages:
-            vid_key = f"vid_{p.get('pageid', '')}"
-            vinfo = p.get("videoinfo", [{}])[0]
-            vurl = vinfo.get("url", "")
-            size = vinfo.get("size", 0)
-            if vid_key not in history and vid_key not in used_vid_keys and vurl and 400_000 < size < 40_000_000:
-                fname = f"clip_{len(downloaded_files)}.mp4"
-                try:
-                    start = time.time()
-                    with requests.get(vurl, headers=headers, stream=True, timeout=(10, 25)) as r:
-                        r.raise_for_status()
-                        with open(fname, "wb") as f:
-                            for chunk in r.iter_content(chunk_size=65536):
-                                if time.time() - start > 35:
-                                    raise TimeoutError("Clip timeout")
-                                if chunk:
-                                    f.write(chunk)
-                    downloaded_files.append(fname)
-                    used_vid_keys.append(vid_key)
-                    print(f"Downloaded {fname} ({size // 1024} KB) for '{term}'")
-                    break
-                except Exception as e:
-                    print("Skipping slow clip:", e)
-                    continue
-
-    # Last-resort fallback: generate a dark atmospheric video locally with FFmpeg so the run never fails
-    if not downloaded_files:
-        print("Wikimedia unavailable — generating dark atmospheric fallback background with FFmpeg...")
+    if not panel_files:
+        print("Image service busy — generating colorful comic fallback background...")
         subprocess.run([
             "ffmpeg", "-y",
-            "-f", "lavfi", "-i", "color=c=0x0d1117:s=1080x1920:d=15",
-            "-vf", "noise=alls=12:allf=t+u",
+            "-f", "lavfi", "-i", "color=c=0x16213e:s=1080x1920:d=1",
+            "-frames:v", "1", "panel_0.jpg"
+        ], check=True)
+        panel_files.append("panel_0.jpg")
+
+    return panel_files
+
+def render_motion_comic(panel_files, has_bgm, duration):
+    print(f"[5/5] Rendering clean {duration:.1f}s Motion Comic Short (no captions)...")
+    fps = 25
+    seg_dur = duration / len(panel_files)
+    seg_frames = max(25, int(seg_dur * fps))
+
+    seg_videos = []
+    for idx, pf in enumerate(panel_files):
+        out_vid = f"seg_{idx}.mp4"
+        zoom_expr = "min(zoom+0.0012,1.25)" if idx % 2 == 0 else "if(lte(zoom,1.0),1.22,max(1.001,zoom-0.0012))"
+        vf = (
+            f"scale=1200:2133:force_original_aspect_ratio=increase,crop=1200:2133,"
+            f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={seg_frames}:s=1080x1920:fps={fps},"
+            f"eq=contrast=1.08:saturation=1.18"
+        )
+        subprocess.run([
+            "ffmpeg", "-y", "-i", pf,
+            "-vf", vf,
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "clip_0.mp4"
-        ], check=True, timeout=30)
-        downloaded_files.append("clip_0.mp4")
-
-    return downloaded_files, used_vid_keys
-
-def render_movie_short(clip_files, has_bgm, duration):
-    print(f"[5/5] Rendering {duration:.1f}s Hindi Movie Short with captions & BGM...")
-    seg_len = max(4.0, (duration / len(clip_files)) + 0.5)
-
-    # Normalize each clip to 1080x1920 vertical dark cinematic look and concatenate
-    norm_files = []
-    for idx, cf in enumerate(clip_files):
-        out_cf = f"norm_{idx}.mp4"
-        cmd_norm = [
-            "ffmpeg", "-y",
-            "-stream_loop", "-1", "-i", cf,
-            "-t", f"{seg_len:.2f}",
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.14:contrast=1.12:saturation=1.10",
-            "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-            out_cf,
-        ]
-        subprocess.run(cmd_norm, check=True, timeout=90)
-        norm_files.append(out_cf)
+            out_vid
+        ], check=True, timeout=90)
+        seg_videos.append(out_vid)
 
     with open("concat.txt", "w") as f:
-        for nf in norm_files:
-            f.write(f"file '{nf}'\n")
+        for sv in seg_videos:
+            f.write(f"file '{sv}'\n")
 
     subprocess.run(
-        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "merged_bg.mp4"],
-        check=True,
-        timeout=60,
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "merged_comic.mp4"],
+        check=True, timeout=60
     )
-
-    has_subs = os.path.exists("captions.srt") and os.path.getsize("captions.srt") > 20
-    vf_chain = "subtitles=captions.srt:force_style='Fontsize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=55'" if has_subs else "null"
 
     if has_bgm:
         cmd_final = [
             "ffmpeg", "-y",
-            "-i", "merged_bg.mp4",
+            "-i", "merged_comic.mp4",
             "-i", "voice.mp3",
             "-stream_loop", "-1", "-i", "bgm.mp3",
             "-filter_complex",
-            f"[0:v]{vf_chain}[v];[1:a]volume=1.35[vo];[2:a]volume=0.14[bg];[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[a]",
-            "-map", "[v]", "-map", "[a]",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+            "[1:a]volume=1.35[vo];[2:a]volume=0.14[bg];[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[a]",
+            "-map", "0:v", "-map", "[a]",
+            "-c:v", "copy",
             "-c:a", "aac", "-b:a", "192k",
             "-t", f"{duration:.2f}",
             "final_short.mp4",
@@ -276,12 +240,11 @@ def render_movie_short(clip_files, has_bgm, duration):
     else:
         cmd_final = [
             "ffmpeg", "-y",
-            "-i", "merged_bg.mp4",
+            "-i", "merged_comic.mp4",
             "-i", "voice.mp3",
-            "-vf", vf_chain,
             "-af", "volume=1.35",
             "-map", "0:v", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+            "-c:v", "copy",
             "-c:a", "aac", "-b:a", "192k",
             "-t", f"{duration:.2f}",
             "final_short.mp4",
@@ -290,7 +253,7 @@ def render_movie_short(clip_files, has_bgm, duration):
     subprocess.run(cmd_final, check=True, timeout=120)
 
 def upload_to_youtube(title, description):
-    print("Uploading Hindi Movie Short to YouTube...")
+    print("Uploading Comic Short to YouTube...")
     creds = Credentials(
         token=None,
         refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -304,7 +267,7 @@ def upload_to_youtube(title, description):
         "snippet": {
             "title": title,
             "description": description,
-            "categoryId": "24",  # Entertainment
+            "categoryId": "24",
         },
         "status": {
             "privacyStatus": "public",
@@ -314,18 +277,16 @@ def upload_to_youtube(title, description):
     media = MediaFileUpload("final_short.mp4", chunksize=-1, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     response = request.execute()
-    print("Uploaded Short ID:", response["id"])
+    print("Uploaded Comic Short ID:", response["id"])
 
 if __name__ == "__main__":
     history = load_history()
-    movie_key, script, title, desc = generate_movie_script(history)
-    create_hindi_voiceover(script)
+    story_key, script, panels, title, desc = generate_comic_script(history)
+    create_character_voiceover(script)
     voice_duration = min(58.0, get_audio_duration("voice.mp3") + 0.6)
-    has_bgm = download_suspense_bgm()
-    clip_files, used_vid_keys = download_dramatic_visuals(history)
-    render_movie_short(clip_files, has_bgm, voice_duration)
+    has_bgm = download_action_bgm()
+    panel_files = generate_comic_panels(panels)
+    render_motion_comic(panel_files, has_bgm, voice_duration)
     upload_to_youtube(title, desc)
-    history.append(movie_key)
-    history.extend(used_vid_keys)
+    history.append(story_key)
     save_history(history)
-              
