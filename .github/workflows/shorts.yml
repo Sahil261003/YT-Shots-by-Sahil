@@ -1,9 +1,10 @@
 name: Generate Story Short
 
 on:
-  workflow_dispatch:   # Phone se 1-click run karne ke liye
+  workflow_dispatch:
+  # Auto chahiye toh niche wali 2 lines uncomment kar dena:
   # schedule:
-  #   - cron: '0 */6 * * *'   # Baad mein auto chahiye toh uncomment kar dena
+  #   - cron: '0 */4 * * *'
 
 jobs:
   build:
@@ -20,14 +21,18 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install google-genai
+          pip install --upgrade pip
+          pip install google-genai edge-tts google-api-python-client google-auth-oauthlib
 
-      - name: Generate 24s Story Video
+      - name: Generate & Upload Story Video
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: python generate_story_short.py
 
-      - name: Upload Video as Downloadable Artifact
+      - name: Save Video for Phone Download
         uses: actions/upload-artifact@v4
         with:
           name: story-short-video
