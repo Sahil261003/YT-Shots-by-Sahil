@@ -1,0 +1,37 @@
+name: Generate Story Short
+
+on:
+  workflow_dispatch:   # Phone se 1-click run karne ke liye
+  # schedule:
+  #   - cron: '0 */6 * * *'   # Baad mein auto chahiye toh uncomment kar dena
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install google-genai
+
+      - name: Generate 24s Story Video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python generate_story_short.py
+
+      - name: Upload Video as Downloadable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: story-short-video
+          path: |
+            output.mp4
+            metadata.json
+          retention-days: 7
